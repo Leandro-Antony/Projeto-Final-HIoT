@@ -1,0 +1,21 @@
+---
+name: dht
+description: Driver for DHT11, AM2301 (DHT21, DHT22, AM2302, AM2321), Itead Si7021
+version: 1.3.0
+groups:
+  - humidity
+  - temperature
+code_owners:
+  - UncleRus
+depends:
+  - log
+  - freertos
+  - esp_timer
+  - driver
+thread_safe: no
+license: BSD-3-Clause
+copyrights:
+  - name: UncleRus
+    year: 2018
+  - name: jsuiker
+    year: 2016
