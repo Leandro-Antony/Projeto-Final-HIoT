@@ -1,4 +1,5 @@
 .cache/
+managed_components/
 build
 __pycache__/
 config.json
