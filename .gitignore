@@ -1,2 +1,9 @@
+.cache/
+dependencies.lock
+managed_components
+build
+sdkconfig
 __pycache__/
 config.json
+.venv
+.git

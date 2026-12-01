@@ -1,13 +1,14 @@
-
+import serial
 import psutil
 import platform
 import subprocess
 import os
 import csv
 import glob
+import json
 
+from serial.tools import list_ports
 from gpu_identification import initialize_gpu
-
 
 os_name = platform.system()
 
@@ -191,10 +192,45 @@ def get_cpu_temp():
         return None  
 
     elif os_name == "Linux":
-        return None  
+        hwmon_paths = glob.glob("/sys/class/hwmon/hwmon*")
+
+        for path in hwmon_paths:
+            try:
+                with open(f"{path}/name", "r") as file:
+                    sensor = file.read().strip()
+
+                if sensor == "k10temp":
+                    preferred_labels = ["Tctl", "Tdie"]
+                elif sensor == "coretemp":
+                    preferred_labels = ["Package id 0"]
+                else:
+                    continue
+                
+                label_paths = glob.glob(f"{path}/temp*_label")
+
+                for preferred in preferred_labels:
+                    for label_path in label_paths:
+                        with open(label_path, "r") as file:
+                            label = file.read().strip()
+                        if label == preferred:
+                            sensor_number = label_path.split("temp")[-1].split("_")[0]
+
+                            temperature = read_sysfs(f"{path}/temp{sensor_number}_input")
+
+                            if temperature is not None:
+                                return temperature / 1000
+
+            except (FileNotFoundError, PermissionError):
+                continue
 
     return None
 
+def get_esp_port():
+    for port in list_ports.comports():
+        if (port.vid == 0x0403 and port.pid == 0x6001 and port.serial_number == "A5069RR4"):
+            print(f"ESP32 PORT: {port.device}")
+            return port.device 
+    return None
 
 selected_gpu = initialize_gpu()
 
@@ -209,83 +245,104 @@ if (
 
 
 try:
-    while True:
-        ram = psutil.virtual_memory()
-        cpu_usage = psutil.cpu_percent(interval=1)
+    esp_port = get_esp_port();
+    if esp_port is not None:
+        esp = serial.Serial(port = esp_port,
+                            baudrate=115200,
+                            timeout=1)
+        while True:
+            ram = psutil.virtual_memory()
+            cpu_usage = psutil.cpu_percent(interval=1)
+            cpu_temp = get_cpu_temp();
+            gpu_data = None
 
-        gpu_data = None
+            if selected_gpu is not None:
 
-        if selected_gpu is not None:
+                if selected_gpu["Vendor"] == "NVIDIA":
+                    gpu_data = get_gpu_nvidia(selected_gpu)
 
-            if selected_gpu["Vendor"] == "NVIDIA":
-                gpu_data = get_gpu_nvidia(selected_gpu)
+                elif selected_gpu["Vendor"] == "AMD":
 
-            elif selected_gpu["Vendor"] == "AMD":
+                    if os_name == "Windows":
+                        gpu_data = get_gpu_amd_windows(amd_monitor)
 
-                if os_name == "Windows":
-                    gpu_data = get_gpu_amd_windows(amd_monitor)
+                    elif os_name == "Linux":
+                        gpu_data = get_gpu_amd_linux(selected_gpu)
 
-                elif os_name == "Linux":
-                    gpu_data = get_gpu_amd_linux(selected_gpu)
+            data = {
+                    "cpu_usage" : cpu_usage,
+                    "cpu_temp" : cpu_temp,
+                    "ram_usage" : ram.percent,
+                    "ram_used" : ram.used,
+                    "gpu_usage" : gpu_data["Usage"] if gpu_data else None,
+                    "gpu_memory_used" : gpu_data["MemoryUsed"] if gpu_data else None,
+                    "gpu_memory_total" : gpu_data["MemoryTotal"] if gpu_data else None
+                    }
+            message = json.dumps(data) + "\n"
+            esp.write(message.encode("utf-8"))
 
-        os.system("cls||clear")
+            os.system("cls||clear")
 
-        print("\n---------------------------------------------")
-        print(f"Uso da CPU: {cpu_usage:.1f}%")
-        print(f"Uso da RAM: {ram.percent:.2f}%")
-        print(f"Total de RAM: {ram.total / 1073741824:.2f} GB")
-        print(f"RAM utilizada: {ram.used / 1073741824:.2f} GB")
-        print(
-            f"RAM livre: "
-            f"{(ram.total - ram.used) / 1073741824:.2f} GB"
-        )
-        print("---------------------------------------------")
+            print("\n---------------------------------------------")
+            print(f"Uso da CPU: {cpu_usage:.1f}%")
+            if cpu_temp is not None:
+                print(f"Temperatura da cpu: {cpu_temp:.2f} °C")
+            else:
+                print(f"Temperatura da cpu: Indisponível")
+            print(f"Uso da RAM: {ram.percent:.2f}%")
+            print(f"Total de RAM: {ram.total / 1073741824:.2f} GB")
+            print(f"RAM utilizada: {ram.used / 1073741824:.2f} GB")
+            print(
+                f"RAM livre: "
+                f"{(ram.total - ram.used) / 1073741824:.2f} GB"
+            )
+            print("---------------------------------------------")
 
-        # Exibição das métricas da GPU.
-        if selected_gpu is not None:
+            if selected_gpu is not None:
 
-            print(f"GPU: {selected_gpu['Name']} - {selected_gpu['Vendor']}")
+                print(f"GPU: {selected_gpu['Name']} - {selected_gpu['Vendor']}")
 
-            if gpu_data is not None:
+                if gpu_data is not None:
 
-                if gpu_data["Usage"] is not None:
-                    print(f"Uso da GPU: {gpu_data['Usage']:.1f}%")
+                    if gpu_data["Usage"] is not None:
+                        print(f"Uso da GPU: {gpu_data['Usage']:.1f}%")
 
-                if gpu_data["Temperature"] is not None:
-                    print(
-                        f"Temperatura da GPU: "
-                        f"{gpu_data['Temperature']:.1f} °C"
-                    )
-
-                if gpu_data["MemoryUsed"] is not None:
-
-                    if gpu_data["MemoryTotal"] is not None:
+                    if gpu_data["Temperature"] is not None:
                         print(
-                            f"Memória da GPU: "
-                            f"{gpu_data['MemoryUsed'] / 1024:.2f} / "
-                            f"{gpu_data['MemoryTotal'] / 1024:.2f} GB"
+                            f"Temperatura da GPU: "
+                            f"{gpu_data['Temperature']:.1f} °C"
                         )
 
-                    else:
-                        print(
-                            f"Memória utilizada: "
-                            f"{gpu_data['MemoryUsed'] / 1024:.2f} GB"
-                        )
+                    if gpu_data["MemoryUsed"] is not None:
+
+                        if gpu_data["MemoryTotal"] is not None:
+                            print(
+                                f"Memória da GPU: "
+                                f"{gpu_data['MemoryUsed'] / 1024:.2f} / "
+                                f"{gpu_data['MemoryTotal'] / 1024:.2f} GB"
+                            )
+
+                        else:
+                            print(
+                                f"Memória utilizada: "
+                                f"{gpu_data['MemoryUsed'] / 1024:.2f} GB"
+                            )
+
+                else:
+                    print("Não foi possível coletar os dados da GPU.")
 
             else:
-                print("Não foi possível coletar os dados da GPU.")
+                print("Nenhuma GPU selecionada.")
 
-        else:
-            print("Nenhuma GPU selecionada.")
+            print("---------------------------------------------")
 
-        print("---------------------------------------------")
-
-
+    else:
+        esp = None
+        print("ESP32 não encontrado.")
 except KeyboardInterrupt:
     print("\nMonitor encerrado.")
 
 finally:
-    # Finaliza o ADLX ao encerrar o programa.
     if amd_monitor is not None:
         try:
             amd_monitor[0].Terminate()
