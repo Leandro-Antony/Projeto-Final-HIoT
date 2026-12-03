@@ -227,8 +227,9 @@ def get_cpu_temp():
 
 def get_esp_port():
     supported = [
-            (0x0403, 0x6001, "A5069RR$"),
-            (0x1A86, 0x55D4, "5767089618")
+            (0x0403, 0x6001, "A5069RR4"),
+            (0x1A86, 0x55D4, "5767089618"),
+            (0x10C4, 0xEA60, "0001")
             ]
     for port in list_ports.comports():
         for vid, pid, serial_number in supported:
@@ -255,6 +256,7 @@ try:
         esp = serial.Serial(port = esp_port,
                             baudrate=115200,
                             timeout=1)
+        live_sign = True
         while True:
             ram = psutil.virtual_memory()
             cpu_usage = psutil.cpu_percent(interval=1)
@@ -274,14 +276,17 @@ try:
                     elif os_name == "Linux":
                         gpu_data = get_gpu_amd_linux(selected_gpu)
 
+            live_sign = not live_sign
             data = {
                     "cpu_usage" : cpu_usage,
                     "cpu_temp" : cpu_temp,
                     "ram_usage" : ram.percent,
                     "ram_used" : ram.used,
+                    "ram_total" : ram.total,
                     "gpu_usage" : gpu_data["Usage"] if gpu_data else None,
                     "gpu_memory_used" : gpu_data["MemoryUsed"] if gpu_data else None,
-                    "gpu_memory_total" : gpu_data["MemoryTotal"] if gpu_data else None
+                    "gpu_memory_total" : gpu_data["MemoryTotal"] if gpu_data else None,
+                    "live_sign" : live_sign
                     }
             message = json.dumps(data) + "\n"
             esp.write(message.encode("utf-8"))

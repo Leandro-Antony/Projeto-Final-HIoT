@@ -4,6 +4,7 @@ dependencies:
   idf:
     version: '>=4.1.0'
   # # Put list of dependencies here
+  espressif/cjson: "^1.7.19"
   # # For components maintained by Espressif:
   # component: "~1.0.0"
   # # For 3rd party components:
