@@ -225,18 +225,22 @@ def get_cpu_temp():
 
     return None
 
+
 def get_esp_port():
     supported = [
-            (0x0403, 0x6001, "A5069RR4"),
-            (0x1A86, 0x55D4, "5767089618"),
-            (0x10C4, 0xEA60, "0001")
-            ]
+        (0x0403, 0x6001),
+        (0x1A86, 0x55D4),
+        (0x10C4, 0xEA60)
+    ]
+
     for port in list_ports.comports():
-        for vid, pid, serial_number in supported:
-            if (port.vid == vid and port.pid == pid and port.serial_number == serial_number):
-                print(f"ESP32 PORT: {port.device}")
-                return port.device 
+        for vid, pid in supported:
+            if port.vid == vid and port.pid == pid:
+                print(f"ESP32 encontrado na porta: {port.device}")
+                return port.device
+
     return None
+
 
 selected_gpu = initialize_gpu()
 

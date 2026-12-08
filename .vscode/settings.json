@@ -1,0 +1,9 @@
+{
+    "idf.currentSetup": "C:\\Users\\maria\\.espressif\\v6.1.1\\esp-idf",
+    
+    "C_Cpp.default.compileCommands": "${workspaceFolder}/build/compile_commands.json",
+    "C_Cpp.intelliSenseEngine": "default",
+    "C_Cpp.errorSquiggles": "enabled",
+    "idf.port": "COM6"
+
+}
