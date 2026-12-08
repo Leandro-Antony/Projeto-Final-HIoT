@@ -16,12 +16,15 @@
 #include "cJSON.h"
 
 // ==============================================================================
-// CONFIGURAÇÕES DE WI-FI E BROKER MQTT DO IMD
+// CONFIGURAÇÕES DE WI-FI E ADAFRUIT IO
 // ==============================================================================
 #define WIFI_SSID       "NOME_DA_REDE_WIFI"
 #define WIFI_PASS       "SENHA_DO_WIFI"
-#define BROKER_URI      "mqtt://ENDERECO_DO_BROKER_IMD:1883"
-#define MQTT_TOPIC      "imd0904/hub_termico/telemetria"
+
+#define BROKER_URI      "mqtt://io.adafruit.com:1883"
+#define AIO_USERNAME    "SEU_USUARIO_ADAFRUIT"
+#define AIO_KEY         "SUA_CHAVE_AIO_KEY"
+#define MQTT_TOPIC      AIO_USERNAME "/feeds/telemetria"
 
 // ==============================================================================
 // MAPEAMENTO DE PINOS 
@@ -30,28 +33,21 @@
 #define PIN_LED_AMARELO     GPIO_NUM_26
 #define PIN_LED_VERMELHO    GPIO_NUM_27
 #define PIN_BUZZER          GPIO_NUM_14
-#define PIN_BOTAO           GPIO_NUM_33   // Ligado entre o pino e o GND (usa pull-up interno)
+#define PIN_BOTAO           GPIO_NUM_33
 #define PIN_RELE            GPIO_NUM_32
-
-// Módulos relé azuis de 2 canais geralmente acionam em nível BAIXO (0).
 
 #define RELE_ACIONADO       0
 #define RELE_DESACIONADO    1
-
 
 #define TEMP_ATENCAO        70.0f
 #define TEMP_CRITICA        85.0f
 
 static const char *TAG = "HUB_TERMICO";
 
-// Estados globais do sistema
 static bool mqtt_iniciado = false;
 static bool corte_emergencia_travado = false;
 static bool buzzer_silenciado = false;
 
-// ==============================================================================
-// CONTROLE DE ATUADORES (LEDS, BUZZER E RELÉ)
-// ==============================================================================
 static void configurar_gpios(void) {
     gpio_config_t io_out = {
         .pin_bit_mask = (1ULL << PIN_LED_VERDE) |
@@ -75,7 +71,6 @@ static void configurar_gpios(void) {
     };
     gpio_config(&io_in);
 
-    // Estado inicial seguro: LED verde ligado, relé desacionado (energia passando via COM/NF)
     gpio_set_level(PIN_LED_VERDE, 1);
     gpio_set_level(PIN_LED_AMARELO, 0);
     gpio_set_level(PIN_LED_VERMELHO, 0);
@@ -84,7 +79,6 @@ static void configurar_gpios(void) {
 }
 
 static void atualizar_atuadores(const char *nivel) {
-    // Se o corte de emergência já disparou, mantém o relé aberto até pressionar o botão
     if (corte_emergencia_travado) {
         gpio_set_level(PIN_LED_VERDE, 0);
         gpio_set_level(PIN_LED_AMARELO, 0);
@@ -101,7 +95,7 @@ static void atualizar_atuadores(const char *nivel) {
         gpio_set_level(PIN_LED_VERDE, 0);
         gpio_set_level(PIN_LED_AMARELO, 0);
         gpio_set_level(PIN_LED_VERMELHO, 1);
-        gpio_set_level(PIN_RELE, RELE_ACIONADO);   // Abre o contato NF e corta a energia do PC
+        gpio_set_level(PIN_RELE, RELE_ACIONADO);
         gpio_set_level(PIN_BUZZER, 1);
 
         ESP_LOGE(TAG, "ALERTA CRITICO! Energia interrompida pelo rele.");
@@ -112,7 +106,6 @@ static void atualizar_atuadores(const char *nivel) {
         gpio_set_level(PIN_RELE, RELE_DESACIONADO);
         gpio_set_level(PIN_BUZZER, 0);
     } else {
-        // Estado NORMAL
         buzzer_silenciado = false;
         gpio_set_level(PIN_LED_VERDE, 1);
         gpio_set_level(PIN_LED_AMARELO, 0);
@@ -122,13 +115,10 @@ static void atualizar_atuadores(const char *nivel) {
     }
 }
 
-// ==============================================================================
-// PARSER DO JSON RECEBIDO VIA MQTT
-// ==============================================================================
 static void processar_telemetria(const char *payload, int len) {
     cJSON *root = cJSON_ParseWithLength(payload, len);
     if (root == NULL) {
-        ESP_LOGE(TAG, "JSON invalido recebido via MQTT");
+        ESP_LOGE(TAG, "JSON invalido recebido da Adafruit IO");
         return;
     }
 
@@ -142,14 +132,9 @@ static void processar_telemetria(const char *payload, int len) {
     cJSON *_cpu_usage = cJSON_GetObjectItem(root, "cpu_usage");
     cJSON *_cpu_temp  = cJSON_GetObjectItem(root, "cpu_temp");
     cJSON *_ram_usage = cJSON_GetObjectItem(root, "ram_usage");
-    cJSON *_ram_used  = cJSON_GetObjectItem(root, "ram_used");
-    cJSON *_ram_total = cJSON_GetObjectItem(root, "ram_total");
     cJSON *_gpu_usage = cJSON_GetObjectItem(root, "gpu_usage");
     cJSON *_gpu_temp  = cJSON_GetObjectItem(root, "gpu_temp");
-    cJSON *_gpu_mem_u = cJSON_GetObjectItem(root, "gpu_memory_used");
-    cJSON *_gpu_mem_t = cJSON_GetObjectItem(root, "gpu_memory_total");
     cJSON *_nivel     = cJSON_GetObjectItem(root, "nivel");
-    cJSON *_live_sign = cJSON_GetObjectItem(root, "live_sign");
 
     if (cJSON_IsNumber(_cpu_usage)) cpu_usage = (float)_cpu_usage->valuedouble;
     if (cJSON_IsNumber(_cpu_temp))  cpu_temp  = (float)_cpu_temp->valuedouble;
@@ -168,43 +153,26 @@ static void processar_telemetria(const char *payload, int len) {
     ESP_LOGI(TAG, "CPU: %.1f%% (%.1f C) | GPU: %.1f%% (%.1f C) | RAM: %.1f%% | Nivel: %s",
              cpu_usage, cpu_temp, gpu_usage, gpu_temp, ram_usage, nivel);
 
-    if (cJSON_IsNumber(_ram_used) && cJSON_IsNumber(_ram_total)) {
-        ESP_LOGD(TAG, "RAM: %.2f / %.2f GB",
-                 _ram_used->valuedouble / 1073741824.0,
-                 _ram_total->valuedouble / 1073741824.0);
-    }
-    if (cJSON_IsNumber(_gpu_mem_u) && cJSON_IsNumber(_gpu_mem_t)) {
-        ESP_LOGD(TAG, "VRAM: %.2f / %.2f GB",
-                 _gpu_mem_u->valuedouble / 1024.0,
-                 _gpu_mem_t->valuedouble / 1024.0);
-    }
-    if (cJSON_IsBool(_live_sign)) {
-        ESP_LOGD(TAG, "Heartbeat: %s", cJSON_IsTrue(_live_sign) ? "ON" : "OFF");
-    }
-
     atualizar_atuadores(nivel);
 
-    // [OLED] Chamar aqui a funcao da Frente 1 para atualizar o display SSD1306:
+    // [OLED] Chamar aqui a funcao do display SSD1306:
     // atualizar_display_oled(cpu_usage, cpu_temp, gpu_usage, gpu_temp, ram_usage, nivel, corte_emergencia_travado);
 
     cJSON_Delete(root);
 }
 
-// ==============================================================================
-// CLIENTE MQTT (BROKER DO IMD)
-// ==============================================================================
 static void mqtt_event_handler(void *handler_args, esp_event_base_t base, int32_t event_id, void *event_data) {
     esp_mqtt_event_handle_t event = event_data;
 
     switch ((esp_mqtt_event_id_t)event_id) {
         case MQTT_EVENT_CONNECTED:
-            ESP_LOGI(TAG, "Conectado ao Broker MQTT do IMD!");
+            ESP_LOGI(TAG, "Conectado ao Broker MQTT da Adafruit IO!");
             esp_mqtt_client_subscribe(event->client, MQTT_TOPIC, 0);
-            ESP_LOGI(TAG, "Inscrito no topico: %s", MQTT_TOPIC);
+            ESP_LOGI(TAG, "Inscrito no feed: %s", MQTT_TOPIC);
             break;
 
         case MQTT_EVENT_DISCONNECTED:
-            ESP_LOGW(TAG, "Desconectado do Broker MQTT. Tentando reconectar...");
+            ESP_LOGW(TAG, "Desconectado da Adafruit IO. Tentando reconectar...");
             break;
 
         case MQTT_EVENT_DATA:
@@ -212,7 +180,7 @@ static void mqtt_event_handler(void *handler_args, esp_event_base_t base, int32_
             break;
 
         case MQTT_EVENT_ERROR:
-            ESP_LOGE(TAG, "Erro na comunicacao MQTT");
+            ESP_LOGE(TAG, "Erro na comunicacao MQTT (verifique usuario/AIO_KEY)");
             break;
 
         default:
@@ -225,6 +193,8 @@ static void iniciar_mqtt(void) {
 
     esp_mqtt_client_config_t mqtt_cfg = {
         .broker.address.uri = BROKER_URI,
+        .credentials.username = AIO_USERNAME,
+        .credentials.authentication.password = AIO_KEY,
     };
 
     esp_mqtt_client_handle_t client = esp_mqtt_client_init(&mqtt_cfg);
@@ -233,9 +203,6 @@ static void iniciar_mqtt(void) {
     mqtt_iniciado = true;
 }
 
-// ==============================================================================
-// CONEXÃO WI-FI (STA)
-// ==============================================================================
 static void wifi_event_handler(void *arg, esp_event_base_t event_base, int32_t event_id, void *event_data) {
     if (event_base == WIFI_EVENT && event_id == WIFI_EVENT_STA_START) {
         esp_wifi_connect();
@@ -272,18 +239,14 @@ static void iniciar_wifi(void) {
     ESP_ERROR_CHECK(esp_wifi_start());
 }
 
-// ==============================================================================
-// TASK DO BOTÃO FÍSICO (SILENCIAR BUZZER / REARMAR RELÉ APÓS CORTE)
-// ==============================================================================
 static void task_botao(void *pvParameters) {
     int estado_anterior = 1;
 
     while (1) {
         int estado_atual = gpio_get_level(PIN_BOTAO);
 
-        // Detecta borda de descida (botão pressionado)
         if (estado_anterior == 1 && estado_atual == 0) {
-            vTaskDelay(pdMS_TO_TICKS(50)); // Debounce simples
+            vTaskDelay(pdMS_TO_TICKS(50));
             if (gpio_get_level(PIN_BOTAO) == 0) {
                 if (corte_emergencia_travado) {
                     corte_emergencia_travado = false;
