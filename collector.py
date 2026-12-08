@@ -6,42 +6,23 @@ import os
 import csv
 import glob
 import json
-import time
 import requests
-import paho.mqtt.client as mqtt
 
 from serial.tools import list_ports
 from gpu_identification import initialize_gpu
 
 # ==============================================================================
-# CONFIGURAÇÕES ADAFRUIT IO E PARÂMETROS DE OPERAÇÃO
+# PARÂMETROS DE OPERAÇÃO
 # ==============================================================================
-try:
-    with open("secrets.json", "r", encoding="utf-8") as f:
-        secrets = json.load(f)
-except FileNotFoundError:
-    raise FileNotFoundError("Arquivo 'secrets.json' não encontrado na raiz do projeto.")
 
-AIO_BROKER = "io.adafruit.com"
-AIO_PORT = 1883
-AIO_USER = secrets["AIO_USER"]
-AIO_KEY = secrets["AIO_KEY"]
-
-# Cadências calculadas para respeitar o teto de 30 msgs/min do plano gratuito:
-# - Feed 'telemetria' (ESP32): 15 msgs/min (a cada 4s)
-# - 5 feeds da Dashboard: 10 msgs/min (5 feeds a cada 30s) -> Total = 25 msgs/min
-INTERVALO_TELEMETRIA_AIO = 4
-INTERVALO_DASHBOARD_AIO = 30
-
-USAR_SERIAL_OPCIONAL = False  # True apenas se quiser enviar via USB em paralelo
 MODO_SIMULACAO = False        # True para simular subida de temperatura na bancada
 
 TEMP_ATENCAO = 70.0
 TEMP_CRITICA = 85.0
+
 # ==============================================================================
 
 os_name = platform.system()
-
 
 def parse_metric(value):
     try:
@@ -268,26 +249,6 @@ def calcular_nivel(cpu_temp, gpu_temp):
         return "ATENCAO"
     return "NORMAL"
 
-
-def criar_cliente_mqtt(client_id):
-    if hasattr(mqtt, "CallbackAPIVersion"):
-        return mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id=client_id)
-    return mqtt.Client(client_id=client_id)
-
-
-def conectar_adafruit():
-    try:
-        client = criar_cliente_mqtt("hub_termico_pc_aio")
-        client.username_pw_set(AIO_USER, AIO_KEY)
-        client.connect(AIO_BROKER, AIO_PORT, 60)
-        client.loop_start()
-        print(f"[MQTT] Conectado à Adafruit IO ({AIO_USER})")
-        return client
-    except Exception as e:
-        print(f"[ERRO] Falha ao conectar na Adafruit IO: {e}")
-        return None
-
-
 # ==============================================================================
 # INICIALIZAÇÃO
 # ==============================================================================
@@ -297,18 +258,15 @@ amd_monitor = None
 if selected_gpu is not None and selected_gpu["Vendor"] == "AMD" and os_name == "Windows":
     amd_monitor = initialize_amd_monitor(selected_gpu)
 
-client_aio = conectar_adafruit()
+esp_port = get_esp_port()
 
-esp = None
-if USAR_SERIAL_OPCIONAL:
-    esp_port = get_esp_port()
-    if esp_port is not None:
-        esp = serial.Serial(port=esp_port, baudrate=115200, timeout=1)
+if esp_port is None:
+    raise RuntimeError("ESP32 não encontrado!")
+
+esp = serial.Serial(port=esp_port, baudrate=115200, timeout=1)
 
 try:
     live_sign = True
-    ultimo_envio_telemetria = 0
-    ultimo_envio_dashboard = 0
     temp_simulada = 45.0
 
     while True:
@@ -356,46 +314,18 @@ try:
         }
 
         message = json.dumps(data)
-        agora = time.time()
 
-        # 1. Envia o JSON completo para o feed 'telemetria' (consumido pelo ESP32) a cada 4s
-        status_esp = f"Aguardando ({max(0, int(INTERVALO_TELEMETRIA_AIO - (agora - ultimo_envio_telemetria)))}s)"
-        if client_aio is not None and (agora - ultimo_envio_telemetria >= INTERVALO_TELEMETRIA_AIO):
-            info = client_aio.publish(f"{AIO_USER}/feeds/telemetria", message)
-            ultimo_envio_telemetria = agora
-            status_esp = "OK (feed telemetria)" if info.rc == mqtt.MQTT_ERR_SUCCESS else f"Erro ({info.rc})"
-
-        # 2. Envia os valores individuais para os 5 gráficos da Dashboard a cada 30s
-        status_dash = f"Aguardando ({max(0, int(INTERVALO_DASHBOARD_AIO - (agora - ultimo_envio_dashboard)))}s)"
-        if client_aio is not None and (agora - ultimo_envio_dashboard >= INTERVALO_DASHBOARD_AIO):
-            feeds = {
-                "cpu-temp": cpu_temp,
-                "gpu-temp": gpu_temp,
-                "cpu-uso": cpu_usage,
-                "gpu-uso": gpu_usage,
-                "ram-uso": ram.percent
-            }
-            for slug, valor in feeds.items():
-                if valor is not None:
-                    client_aio.publish(f"{AIO_USER}/feeds/{slug}", round(float(valor), 1))
-            ultimo_envio_dashboard = agora
-            status_dash = "5 feeds atualizados!"
-
-        # 3. Envio opcional via USB Serial
-        if esp is not None:
-            esp.write((message + "\n").encode("utf-8"))
+        esp.write((message + "\n").encode("utf-8"))
 
         os.system("cls||clear")
         print("=============================================")
-        print(f"ESP32 (AIO)  : {status_esp}")
-        print(f"Dashboard    : {status_dash}")
         print(f"Nível Alerta : {nivel} {'[SIMULAÇÃO]' if MODO_SIMULACAO else ''}")
         print("---------------------------------------------")
         print(f"Uso da CPU   : {cpu_usage:.1f}%")
         print(f"Temp. CPU    : {f'{cpu_temp:.1f} °C' if cpu_temp is not None else 'Indisponível'}")
         print(f"Uso da RAM   : {ram.percent:.1f}% ({ram.used / 1073741824:.2f} / {ram.total / 1073741824:.2f} GB)")
         print("---------------------------------------------")
-        if selected_gpu is not None:
+        if selected_gpu is not None:    
             print(f"GPU          : {selected_gpu['Name']} ({selected_gpu['Vendor']})")
             if gpu_data is not None:
                 print(f"Uso da GPU   : {f'{gpu_usage:.1f}%' if gpu_usage is not None else 'N/A'}")
@@ -408,11 +338,7 @@ except KeyboardInterrupt:
     print("\nMonitor encerrado.")
 
 finally:
-    if client_aio is not None:
-        client_aio.loop_stop()
-        client_aio.disconnect()
-    if esp is not None:
-        esp.close()
+    esp.close()
     if amd_monitor is not None:
         try:
             amd_monitor[0].Terminate()
