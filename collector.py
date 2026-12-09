@@ -7,6 +7,7 @@ import csv
 import glob
 import json
 import requests
+import time
 
 from serial.tools import list_ports
 from gpu_identification import initialize_gpu
@@ -19,6 +20,7 @@ MODO_SIMULACAO = False        # True para simular subida de temperatura na banca
 
 TEMP_ATENCAO = 70.0
 TEMP_CRITICA = 85.0
+CICLO_COLETA = 20
 
 # ==============================================================================
 
@@ -270,6 +272,8 @@ try:
     temp_simulada = 45.0
 
     while True:
+        inicio_ciclo = time.monotonic()
+
         ram = psutil.virtual_memory()
         cpu_usage = psutil.cpu_percent(interval=1)
 
@@ -333,6 +337,11 @@ try:
             else:
                 print("Não foi possível coletar os dados da GPU.")
         print("=============================================")
+        tempo_decorrido = time.monotonic() - inicio_ciclo
+        tempo_restante = CICLO_COLETA - tempo_decorrido
+
+        if tempo_restante > 0:
+            time.sleep(tempo_restante)
 
 except KeyboardInterrupt:
     print("\nMonitor encerrado.")
