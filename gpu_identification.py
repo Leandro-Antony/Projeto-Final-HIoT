@@ -1,23 +1,5 @@
-
-import platform
-import subprocess
-import json
 import os
 import config
-
-
-def identify_gpu(name):
-    name = name.lower()
-
-    if "nvidia" in name or "geforce" in name:
-        return "NVIDIA"
-    elif "amd" in name or "radeon" in name:
-        return "AMD"
-    elif "intel" in name or "iris" in name or "uhd" in name:
-        return "Intel"
-    else:
-        return "Unknown"
-
 
 def identify_gpu_vendor(vendor_id):
     if vendor_id == "0x10de":
@@ -30,34 +12,6 @@ def identify_gpu_vendor(vendor_id):
         manufacturer = "Unknown"
 
     return manufacturer
-
-
-def get_gpu_windows():
-    result = subprocess.run(
-        [
-            "powershell", "-NoProfile", "-Command",
-            "Get-CimInstance Win32_VideoController | Select-Object -Property Name, PNPDeviceID | ConvertTo-Json"
-        ],
-        capture_output=True,
-        text=True
-    )
-
-    gpus = json.loads(result.stdout)
-
-    if isinstance(gpus, dict):
-        gpus = [gpus]
-
-    normalized = []
-
-    for gpu in gpus:
-        normalized.append({
-            "Name": gpu["Name"],
-            "Vendor": identify_gpu(gpu["Name"]),
-            "DeviceID": gpu["PNPDeviceID"]
-        })
-
-    return normalized
-
 
 def get_gpu_linux():
     gpus = []
@@ -94,25 +48,13 @@ def get_gpu_linux():
     return gpus
 
 
-def get_gpu(os_name):
-    if os_name == "Windows":
-        return get_gpu_windows()
-    elif os_name == "Linux":
-        return get_gpu_linux()
-
-    return []
-
+def get_gpu():
+    return get_gpu_linux()
 
 def initialize_gpu():
-    os_name = platform.system()
+    gpus = get_gpu()
+    label = "Vendor"
 
-    if os_name != "Windows" and os_name != "Linux":
-        print("OS not supported yet")
-        return None
-
-    label = "Name" if os_name == "Windows" else "Vendor"
-
-    gpus = get_gpu(os_name)
     conf = config.load_config()
 
     selected_gpu = None
@@ -135,7 +77,7 @@ def initialize_gpu():
             j = -1
 
             while j < 0 or j >= len(gpus):
-                os.system("cls||clear")
+                os.system("clear")
 
                 print("GPUS found:")
 

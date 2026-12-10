@@ -15,7 +15,9 @@
 #include "esp_netif_types.h"
 #include "esp_wifi_types_generic.h"
 #include "freertos/FreeRTOS.h"
+#include "freertos/projdefs.h"
 #include "freertos/task.h"
+#include "freertos/semphr.h"
 
 #include "esp_timer.h"
 #include "esp_rom_sys.h"
@@ -34,6 +36,7 @@
 
 #include "dht.h"
 
+#include "portmacro.h"
 #include "secrets.h"
 
 /* =====================================================
@@ -84,6 +87,8 @@
 #define COLOR_DARK 0x2104
 #define COLOR_ORANGE 0xFD20
 
+#define PC_WATCHDOG_TIMEOUT_SECONDS 25
+
 /* =====================================================
    ESTRUTURAS DE DADOS
    ===================================================== */
@@ -116,10 +121,10 @@ typedef struct
 
 static pc_metrics_t pc = {0};
 static dht_metrics_t dht = {0};
-static TaskHandle_t dht_task_handle = NULL;
 static volatile float simulated_cpu_temp = 35.0f;
 
 static portMUX_TYPE data_mux = portMUX_INITIALIZER_UNLOCKED;
+static SemaphoreHandle_t machine_situation_mutex = NULL;
 
 static esp_lcd_panel_handle_t panel = NULL;
 static esp_lcd_panel_io_handle_t panel_io = NULL;
@@ -128,6 +133,11 @@ static uint16_t *framebuffer = NULL;
 
 static volatile int current_screen = 0;
 static const int total_screens = 4;
+
+static int64_t last_pc_data_time_us = 0;
+
+static bool pc_frozen = false;
+
 #define RX_BUF_SIZE 1024
 
 /*
@@ -144,6 +154,10 @@ static const int total_screens = 4;
 //#define BROKER_URI "mqtt://address:port"
 
 static const char *TAG = "SERIAL_RECEIVER";
+static const char *TAG_WIFI = "WIFI";
+static const char *TAG_MQTT = "MQTT";
+static const char *TAG_UART_PC = "UART_PC";
+static const char *TAG_DHT22 = "DHT22";
 
 static esp_mqtt_client_handle_t mqtt_client = NULL;
 
@@ -224,19 +238,19 @@ static void wifi_event_handler(
 	int32_t event_id,
 	void *event_data) {
     if (event_base == WIFI_EVENT && event_id == WIFI_EVENT_STA_START) {
-	ESP_LOGI(TAG, "Driver Wi-Fi iniciado");
+	ESP_LOGI(TAG_WIFI, "Driver Wi-Fi iniciado");
 	ESP_ERROR_CHECK(esp_wifi_connect());
     } else if (event_base == WIFI_EVENT && event_id == WIFI_EVENT_STA_DISCONNECTED) {
-	ESP_LOGW(TAG, "Wi-Fi desconectado");
+	ESP_LOGW(TAG_WIFI, "Wi-Fi desconectado");
 	ESP_ERROR_CHECK(esp_wifi_connect());
     } else if (event_base == IP_EVENT && event_id == IP_EVENT_STA_GOT_IP) {
 	ip_event_got_ip_t *event = (ip_event_got_ip_t *)event_data;
 
-	ESP_LOGI(TAG, "Conectado! Endereco IP: " IPSTR,
+	ESP_LOGI(TAG_WIFI, "Conectado! Endereco IP: " IPSTR,
 		IP2STR(&event->ip_info.ip));
 	initialize_mqtt();
     } else {
-	ESP_LOGI(TAG, "Evento Wi-Fi nao tratado");
+	ESP_LOGI(TAG_WIFI, "Evento Wi-Fi nao tratado");
     }
 }
 
@@ -254,7 +268,7 @@ static void initialize_mqtt(void) {
 
     mqtt_client = esp_mqtt_client_init(&mqtt_cfg);
     if (mqtt_client == NULL) {
-	ESP_LOGE(TAG, "Falha ao inicializar cliente MQTT");
+	ESP_LOGE(TAG_MQTT, "Falha ao inicializar cliente MQTT");
 	return;
     }
 
@@ -273,46 +287,44 @@ static void mqtt_event_handler (
 	void *event_data) {
     if (event_id == MQTT_EVENT_CONNECTED) {
 	mqtt_connected = true;
-	ESP_LOGI(TAG, "Conectado ao broker MQTT");
+	ESP_LOGI(TAG_MQTT, "Conectado ao broker MQTT");
 
 	int msg_id = esp_mqtt_client_subscribe(mqtt_client, power_topic, 1);
 
-	ESP_LOGI(TAG, "Inscricao no topico power enviada. ID %d", msg_id);
+	ESP_LOGI(TAG_MQTT, "Inscricao no topico power enviada. ID %d", msg_id);
     } else if (event_id == MQTT_EVENT_DISCONNECTED) {
 	mqtt_connected = false;
-	ESP_LOGW(TAG, "Desconectado do broker MQTT");
+	ESP_LOGW(TAG_MQTT, "Desconectado do broker MQTT");
     } else if (event_id == MQTT_EVENT_ERROR) {
-	ESP_LOGE(TAG, "Erro na conexao MQTT");
+	ESP_LOGE(TAG_MQTT, "Erro na conexao MQTT");
     } else if (event_id == MQTT_EVENT_DATA) {
 	esp_mqtt_event_handle_t event = event_data;
 
-	ESP_LOGI(TAG, "Mensagem MQTT recebida");
-	ESP_LOGI(TAG, "Topico %.*s", event->topic_len, event->topic);
-	ESP_LOGI(TAG, "Payload: %.*s", event->data_len, event->data);
+	ESP_LOGI(TAG_MQTT, "Mensagem MQTT recebida");
 	if (event->data_len == 1 && event->data[0] == '1') {
 	   machine_state = !machine_state;
-	   ESP_LOGI(TAG, "%s", machine_state ? "ligando" : "desligando");
+	   ESP_LOGI(TAG, "%s", machine_state ? ">>> Maquina ligando" : ">>> Maquina desligando");
 	   gpio_set_level(PIN_RELAY, machine_state ? RELAY_ON_LEVEL : !RELAY_ON_LEVEL);
 	}
     } else {
-	ESP_LOGI(TAG, "Evento MQTT: %" PRId32, event_id);
+	ESP_LOGI(TAG_MQTT, "Evento MQTT: %" PRId32, event_id);
     }
 }
 
 static int publish_mqtt(const char *topic, const char *message) {
     if (mqtt_client == NULL) {
-	ESP_LOGE(TAG, "Cliente MQTT nao inicializado");
+	ESP_LOGE(TAG_MQTT, "Cliente MQTT nao inicializado");
 	return -1;
     }
 
     if (!mqtt_connected) {
-	ESP_LOGW(TAG, "Broker MQTT desconectado. Publicacao ignorada");
+	ESP_LOGW(TAG_MQTT, "Broker MQTT desconectado. Publicacao ignorada");
 	return -1;
     }
     int msg_id = esp_mqtt_client_publish(mqtt_client, topic, message, 0, 1, 0);
 
     if (msg_id < 0) {
-	ESP_LOGE(TAG, "Falha ao publicar mensagem MQTT");
+	ESP_LOGE(TAG_MQTT, "Falha ao publicar mensagem MQTT");
     }
     return msg_id;
 }
@@ -343,10 +355,10 @@ static void publish_dht_metrics(void)
 
     if (!snapshot.valid)
     {
-        ESP_LOGW(TAG, "DHT22 ainda nao possui leitura valida");
+        ESP_LOGW(TAG_DHT22, "DHT22 ainda nao possui leitura valida");
         return;
     }
-    ESP_LOGI(TAG, "Preparando publicacao DHT22: %.1f C | %.1f%%", snapshot.temperature, snapshot.humidity);
+    ESP_LOGI(TAG_DHT22, "Leitura DHT22: %.1f C | %.1f%%", snapshot.temperature, snapshot.humidity);
 
     char temp_payload[16];
     char hum_payload[16];
@@ -654,7 +666,7 @@ static bool dht22_read(float *temperature, float *humidity)
 
     if (err != ESP_OK)
     {
-        ESP_LOGW(TAG, "Erro na leitura do DHT22: %s",
+        ESP_LOGW(TAG_DHT22, "Erro na leitura do DHT22: %s",
                  esp_err_to_name(err));
         return false;
     }
@@ -679,14 +691,10 @@ static void dht_task(void *arg)
             dht.humidity = hum;
             dht.valid = true;
 	    portEXIT_CRITICAL(&data_mux);
-
-            ESP_LOGI(TAG,
-                     "DHT22: Temperatura %.1f C | Umidade %.1f%%",
-                     temp, hum);
         }
         else
         {
-            ESP_LOGW(TAG, "Falha na leitura do DHT22");
+            ESP_LOGW(TAG_DHT22, "Falha na leitura do DHT22");
 
             // Mantém a última leitura válida no display.
             // Não apaga os dados por causa de uma falha isolada.
@@ -704,11 +712,15 @@ static void update_pc_metrics(const char *json)
 {
     cJSON *root = cJSON_Parse(json);
 
-    if (!root)
-    {
-        ESP_LOGW(TAG, "JSON invalido");
+    if (!cJSON_IsObject(root)) {
+        ESP_LOGW(TAG_UART_PC, "JSON invalido ou nao e um objeto");
+	cJSON_Delete(root);
         return;
     }
+
+    portENTER_CRITICAL(&data_mux);
+    last_pc_data_time_us = esp_timer_get_time();
+    portEXIT_CRITICAL(&data_mux);
 
     pc_metrics_t next = {0};
 
@@ -764,6 +776,65 @@ static void update_pc_metrics(const char *json)
     {
         next.gpu_memory_total_gb = item->valuedouble / 1024.0;
     }
+    cJSON *nivel_item = cJSON_GetObjectItem(root, "nivel");
+
+    cJSON *live_item = cJSON_GetObjectItem(root, "live_sign");
+
+    const char *nivel = cJSON_IsString(nivel_item)
+			    ? nivel_item->valuestring
+			    : "DESCONHECIDO";
+
+    const char *live_status = cJSON_IsTrue(live_item)
+				  ? "ATIVO"
+				  : "INATIVO";
+
+    if (cJSON_IsString(nivel_item)) {
+	char nivel_topic[128];
+
+	snprintf(nivel_topic, sizeof(nivel_topic), "%s/feeds/machine-situation", AIO_USER);
+
+	if(xSemaphoreTake(machine_situation_mutex, portMAX_DELAY) == pdTRUE) {
+	    int msg_id = publish_mqtt(nivel_topic, nivel);
+	    if (msg_id >= 0) {
+		portENTER_CRITICAL(&data_mux);
+		bool was_frozen = pc_frozen;
+		pc_frozen = false;
+		portEXIT_CRITICAL(&data_mux);
+
+		if (was_frozen) {
+		    ESP_LOGI(TAG_UART_PC, "Comunicacao com PC restabelecida.");
+		}
+	    }
+	    xSemaphoreGive(machine_situation_mutex);
+	}
+    }
+
+    ESP_LOGI(TAG_UART_PC, "===== DADOS DO COMPUTADOR =====");
+
+    ESP_LOGI(TAG_UART_PC, "CPU: %.1f%% | %.1f C",
+	     next.cpu_usage, next.cpu_temp);
+
+    ESP_LOGI(TAG_UART_PC, "RAM: %.1f%% | %.2f / %.2f GB",
+	     next.ram_usage,
+	     next.ram_used_gb,
+	     next.ram_total_gb);
+
+    if (next.gpu_usage_valid) {
+	ESP_LOGI(TAG_UART_PC, "GPU: %.1f%% | %.1f C",
+		 next.gpu_usage,
+		 cJSON_GetObjectItem(root, "gpu_temp")->valuedouble);
+    }
+
+    if (next.gpu_memory_valid) {
+	ESP_LOGI(TAG_UART_PC, "VRAM: %.2f / %.2f GB",
+		 next.gpu_memory_used_gb,
+		 next.gpu_memory_total_gb);
+    }
+
+    ESP_LOGI(TAG_UART_PC, "NIVEL: %s", nivel);
+    ESP_LOGI(TAG_UART_PC, "LIVE SIGN: %s", live_status);
+
+    ESP_LOGI(TAG_UART_PC, "===============================");
 
     publish_json_number(root, "cpu_usage", "cpu-uso");
     publish_json_number(root, "cpu_temp", "cpu-temp");
@@ -1242,7 +1313,57 @@ static void display_task(void *arg)
     }
 }
 
+static void pc_watchdog_task(void *pvParameters) {
+    const int64_t timeout_us =
+        (int64_t)PC_WATCHDOG_TIMEOUT_SECONDS * 1000000LL;
+
+    while (1) {
+        vTaskDelay(pdMS_TO_TICKS(1000));
+
+        if (xSemaphoreTake(machine_situation_mutex, portMAX_DELAY) != pdTRUE)
+            continue;
+
+        int64_t last_time;
+        bool already_frozen;
+
+        portENTER_CRITICAL(&data_mux);
+        last_time = last_pc_data_time_us;
+        already_frozen = pc_frozen;
+        portEXIT_CRITICAL(&data_mux);
+
+        if (last_time != 0 && !already_frozen) {
+            int64_t current_time = esp_timer_get_time();
+
+            if ((current_time - last_time) >= timeout_us) {
+                char topic[128];
+
+                snprintf(topic, sizeof(topic),
+                         "%s/feeds/machine-situation", AIO_USER);
+
+                int msg_id = publish_mqtt(topic, "TRAVADO");
+
+                if (msg_id >= 0) {
+                    portENTER_CRITICAL(&data_mux);
+                    pc_frozen = true;
+                    portEXIT_CRITICAL(&data_mux);
+
+                    ESP_LOGW(TAG_UART_PC,
+                             "WATCHDOG: PC TRAVADO. Comunicacao interrompida.");
+                }
+            }
+        }
+        xSemaphoreGive(machine_situation_mutex);
+    }
+}
+
 void app_main() {
+    esp_log_level_set("*", ESP_LOG_NONE);
+    esp_log_level_set("WIFI", ESP_LOG_INFO);
+    esp_log_level_set("MQTT", ESP_LOG_INFO);
+    esp_log_level_set("UART_PC", ESP_LOG_INFO);
+    esp_log_level_set("DHT22", ESP_LOG_INFO);
+
+
     initialize_nvs();
     initialize_net();
     initialize_wifi_driver();
@@ -1266,10 +1387,18 @@ void app_main() {
 
     ESP_ERROR_CHECK(tft_init());
 
+    machine_situation_mutex = xSemaphoreCreateMutex();
+
+    if (machine_situation_mutex == NULL) {
+	ESP_LOGE(TAG, "Falha ao criar mutex do estado da máquina");
+	return;
+    }
+
     xTaskCreate(uart_pc_task, "uart_pc", 4096, NULL, 5, NULL);
     xTaskCreate(dht_task, "dht", 4096, NULL, 5, NULL);
     xTaskCreate(button_task, "button", 2048, NULL, 5, NULL);
     xTaskCreate(alert_task, "alert", 2048, NULL, 6, NULL);
     xTaskCreate(display_task, "display", 4096, NULL, 4, NULL);
+    xTaskCreate(pc_watchdog_task, "pc_watchdog", 3072, NULL, 5, NULL);
 
 }
