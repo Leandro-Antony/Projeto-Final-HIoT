@@ -16,8 +16,8 @@ from gpu_identification import initialize_gpu
 
 MODO_SIMULACAO = False        # True para simular subida de temperatura na bancada
 
-TEMP_ATENCAO = 70.0
-TEMP_CRITICA = 85.0
+TEMP_ATENCAO = 80.0
+TEMP_CRITICA = 89.0
 CICLO_COLETA = 30
 
 # ==============================================================================
@@ -187,7 +187,7 @@ esp = serial.Serial(port=esp_port, baudrate=115200, timeout=1)
 
 try:
     live_sign = True
-    temp_simulada = 45.0
+    temp_simulada = 65.0
 
     while True:
         inicio_ciclo = time.monotonic()
@@ -196,7 +196,7 @@ try:
         cpu_usage = psutil.cpu_percent(interval=1)
 
         if MODO_SIMULACAO:
-            temp_simulada = temp_simulada + 3.0 if temp_simulada < 92.0 else 45.0
+            temp_simulada = temp_simulada + 10.0 if temp_simulada < 92.0 else 75.0
             cpu_temp = temp_simulada
             gpu_data = {
                 "Usage": min(100.0, max(10.0, (temp_simulada - 40.0) * 1.8)),

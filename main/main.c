@@ -87,7 +87,7 @@
 #define COLOR_DARK 0x2104
 #define COLOR_ORANGE 0xFD20
 
-#define PC_WATCHDOG_TIMEOUT_SECONDS 25
+#define PC_WATCHDOG_TIMEOUT_SECONDS 40
 
 /* =====================================================
    ESTRUTURAS DE DADOS
@@ -303,7 +303,7 @@ static void mqtt_event_handler (
 	ESP_LOGI(TAG_MQTT, "Mensagem MQTT recebida");
 	if (event->data_len == 1 && event->data[0] == '1') {
 	   machine_state = !machine_state;
-	   ESP_LOGI(TAG, "%s", machine_state ? ">>> Maquina ligando" : ">>> Maquina desligando");
+	   ESP_LOGI(TAG_UART_PC, "%s", machine_state ? ">>> Maquina ligando" : ">>> Maquina desligando");
 	   gpio_set_level(PIN_RELAY, machine_state ? RELAY_ON_LEVEL : !RELAY_ON_LEVEL);
 	}
     } else {
@@ -1060,7 +1060,7 @@ static void alert_task(void *arg)
         /* Controle do rele */
         gpio_set_level(
             PIN_RELAY,
-            critical ? RELAY_ON_LEVEL : !RELAY_ON_LEVEL);
+            critical ? !RELAY_ON_LEVEL : RELAY_ON_LEVEL);
 
         /* Controle dos LEDs */
         gpio_set_level(PIN_LED_GREEN, !warning && !critical);
@@ -1400,5 +1400,8 @@ void app_main() {
     xTaskCreate(alert_task, "alert", 2048, NULL, 6, NULL);
     xTaskCreate(display_task, "display", 4096, NULL, 4, NULL);
     xTaskCreate(pc_watchdog_task, "pc_watchdog", 3072, NULL, 5, NULL);
+    if (SIMULAR_DADOS_PC) {
+	xTaskCreate(simulation_task, "simulation", 2048, NULL, 5, NULL);
+    }
 
 }
