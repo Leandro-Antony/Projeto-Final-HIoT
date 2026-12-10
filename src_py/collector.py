@@ -18,7 +18,7 @@ MODO_SIMULACAO = False        # True para simular subida de temperatura na banca
 
 TEMP_ATENCAO = 70.0
 TEMP_CRITICA = 85.0
-CICLO_COLETA = 20
+CICLO_COLETA = 30
 
 # ==============================================================================
 
